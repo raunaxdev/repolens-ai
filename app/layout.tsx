@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RepoLens AI | Engineering Command Center",
-  description: "Map repository dependencies, ask source-grounded questions, and inspect pull request risk in one engineering workspace.",
+  title: "RepoLens AI | Repository Intelligence & Engineering Analysis Platform",
+  description:
+    "Explore repository architecture, understand dependencies, discover contributors, investigate commits and bugs, and audit pull requests with Gemini-powered, source-grounded analysis.",
   icons: { icon: "/icon.svg" },
 };
 
@@ -13,7 +14,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" data-theme="dark">
       <body>{children}</body>
     </html>
   );
