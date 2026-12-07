@@ -25,6 +25,8 @@ Set `GEMINI_API_KEY` and, optionally, `GITHUB_TOKEN` in `.env.local`. These vari
 - **Grounded Q&A:** Ranks the indexed file context for a question and returns Gemini output with validated citations.
 - **PR auditor:** Accepts a public GitHub pull request URL or raw git diff and reports breaking changes, security risks, and fixes.
 
+All three AI workflows use `gemini-3.8-flash` with `gemini-3.5-flash-lite` as a request-error fallback. Both requests retain the workflow's structured JSON output schema.
+
 The app does not persist analyzed source files. Repository context stays in the browser between requests and is sent to Gemini when AI analysis is requested. See the [Privacy Policy](/privacy), [Terms of Use](/terms), and [Documentation](/docs).
 
 ## Validation

@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RepoLens AI | Repository Intelligence",
-  description: "Map repository dependencies, ask source-grounded questions, and audit pull requests for risk.",
+  title: "RepoLens AI | Engineering Command Center",
+  description: "Map repository dependencies, ask source-grounded questions, and inspect pull request risk in one engineering workspace.",
   icons: { icon: "/icon.svg" },
 };
 
