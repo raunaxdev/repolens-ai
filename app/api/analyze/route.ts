@@ -45,8 +45,8 @@ export async function POST(request: Request) {
         const responsibilities = new Map<string, string>(generated.responsibilities.map((item: { path: string; responsibility: string }) => [item.path, item.responsibility]));
         for (const file of parsedGraph.files) file.responsibility = responsibilities.get(file.path);
       }
-    } catch (error) {
-      warnings.push(error instanceof Error ? error.message : "Architectural AI summary could not be generated.");
+    } catch {
+      warnings.push("Live AI narrative temporarily unavailable; showing deterministic structural analysis.");
     }
 
     return NextResponse.json({ ...fetched, ...parsedGraph, architecture, warnings });

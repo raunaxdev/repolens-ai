@@ -8,58 +8,15 @@ const GEMINI_REQUEST_TIMEOUT_MS = 6_000;
 function getApiKey() {
   const key = process.env.GEMINI_API_KEY?.trim();
   if (!key) throw new Error("Gemini is not configured. Add GEMINI_API_KEY to the server environment and restart the app.");
-  if (!key.startsWith("AQ.") && !key.startsWith("AIza")) {
-    throw new Error("GEMINI_API_KEY must start with AQ. for an OAuth bearer token or AIza for a standard API key.");
-  }
   return key;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-async function generateWithBearer(apiKey: string, model: string, request: Omit<GenerateContentParameters, "model">, signal: AbortSignal) {
-  if (typeof request.contents !== "string") {
-    throw new Error("OAuth Gemini requests require text contents.");
-  }
-
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    signal,
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: request.contents }] }],
-      generationConfig: request.config,
-    }),
-  });
-
-  if (!response.ok) {
-    const details = (await response.text()).slice(0, 500);
-    throw new Error(`Gemini REST request failed (${response.status}): ${details}`);
-  }
-
-  const payload: unknown = await response.json();
-  if (!isRecord(payload) || !Array.isArray(payload.candidates)) return "";
-  const candidate = payload.candidates[0];
-  if (!isRecord(candidate) || !isRecord(candidate.content) || !Array.isArray(candidate.content.parts)) return "";
-  return candidate.content.parts
-    .map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "")
-    .join("");
-}
-
 async function generateWithFallback(request: Omit<GenerateContentParameters, "model">) {
-  const key = getApiKey();
-  const bearerMode = key.startsWith("AQ.");
-  const ai = bearerMode ? null : new GoogleGenAI({ apiKey: key });
+  const ai = new GoogleGenAI({ apiKey: getApiKey() });
   const generate = async (model: string) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
     try {
-      if (bearerMode) return await generateWithBearer(key, model, request, controller.signal);
-      if (!ai) throw new Error("Gemini SDK client could not be initialized.");
       const response = await ai.models.generateContent({
         ...request,
         model,
@@ -85,14 +42,11 @@ async function generateWithFallback(request: Omit<GenerateContentParameters, "mo
 
   try {
     return await generate(primaryModel);
-  } catch (primaryError) {
+  } catch {
     try {
       return await generate(fallbackModel);
-    } catch (fallbackError) {
-      const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Gemini requests failed with ${primaryModel} (${describe(primaryError)}) and fallback ${fallbackModel} (${describe(fallbackError)}).`,
-      );
+    } catch {
+      throw new Error(`Gemini generation failed with ${primaryModel} and fallback ${fallbackModel}.`);
     }
   }
 }
