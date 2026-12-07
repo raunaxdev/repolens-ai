@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type GenerateContentParameters } from "@google/genai";
+import { Type, type GenerateContentParameters } from "@google/genai";
 import { architectureOutputSchema, auditOutputSchema, chatOutputSchema } from "@/lib/validation";
 
 const primaryModel = "gemini-3.8-flash";
@@ -11,40 +11,59 @@ function getApiKey() {
   return key;
 }
 
-async function generateWithFallback(request: Omit<GenerateContentParameters, "model">) {
-  const ai = new GoogleGenAI({ apiKey: getApiKey() });
-  const generate = async (model: string) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
-    try {
-      const response = await ai.models.generateContent({
-        ...request,
-        model,
-        config: {
-          ...request.config,
-          abortSignal: controller.signal,
-          httpOptions: {
-            ...request.config?.httpOptions,
-            timeout: GEMINI_REQUEST_TIMEOUT_MS,
-          },
-        },
-      });
-      return response.text ?? "";
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new Error(`Gemini request timed out after ${GEMINI_REQUEST_TIMEOUT_MS / 1000} seconds using ${model}.`);
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-    }
-  };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
 
+function extractText(payload: unknown) {
+  if (!isRecord(payload) || !Array.isArray(payload.candidates)) return "";
+  const candidate = payload.candidates[0];
+  if (!isRecord(candidate) || !isRecord(candidate.content) || !Array.isArray(candidate.content.parts)) return "";
+  return candidate.content.parts
+    .map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "")
+    .join("");
+}
+
+async function generateForModel(apiKey: string, model: string, request: Omit<GenerateContentParameters, "model">) {
+  if (typeof request.contents !== "string") {
+    throw new Error("Gemini requests require text contents.");
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
   try {
-    return await generate(primaryModel);
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey.trim(),
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: request.contents }] }],
+        generationConfig: request.config,
+      }),
+    });
+
+    if (!response.ok) throw new Error(`Gemini request failed with status ${response.status} for ${model}.`);
+    return extractText(await response.json());
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`Gemini request timed out after ${GEMINI_REQUEST_TIMEOUT_MS / 1000} seconds using ${model}.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function generateWithFallback(request: Omit<GenerateContentParameters, "model">) {
+  const apiKey = getApiKey();
+  try {
+    return await generateForModel(apiKey, primaryModel, request);
   } catch {
     try {
-      return await generate(fallbackModel);
+      return await generateForModel(apiKey, fallbackModel, request);
     } catch {
       throw new Error(`Gemini generation failed with ${primaryModel} and fallback ${fallbackModel}.`);
     }
