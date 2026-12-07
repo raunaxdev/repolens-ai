@@ -3,7 +3,8 @@ import { answerRepositoryQuestion } from "@/lib/gemini";
 import { chatRequestSchema } from "@/lib/validation";
 
 export const runtime = "nodejs";
-export const maxDuration = 45;
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
 function retrieve(question: string, files: Array<{ path: string; content: string; imports: string[] }>) {
   const terms = question.toLowerCase().match(/[a-z0-9_./-]{2,}/g) ?? [];

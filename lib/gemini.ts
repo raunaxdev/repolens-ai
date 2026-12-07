@@ -3,6 +3,7 @@ import { architectureOutputSchema, auditOutputSchema, chatOutputSchema } from "@
 
 const primaryModel = "gemini-3.8-flash";
 const fallbackModel = "gemini-3.5-flash-lite";
+const GEMINI_REQUEST_TIMEOUT_MS = 6_000;
 
 function getApiKey() {
   const key = process.env.GEMINI_API_KEY?.trim();
@@ -17,7 +18,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-async function generateWithBearer(apiKey: string, model: string, request: Omit<GenerateContentParameters, "model">) {
+async function generateWithBearer(apiKey: string, model: string, request: Omit<GenerateContentParameters, "model">, signal: AbortSignal) {
   if (typeof request.contents !== "string") {
     throw new Error("OAuth Gemini requests require text contents.");
   }
@@ -28,6 +29,7 @@ async function generateWithBearer(apiKey: string, model: string, request: Omit<G
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
+    signal,
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: request.contents }] }],
       generationConfig: request.config,
@@ -52,10 +54,33 @@ async function generateWithFallback(request: Omit<GenerateContentParameters, "mo
   const key = getApiKey();
   const bearerMode = key.startsWith("AQ.");
   const ai = bearerMode ? null : new GoogleGenAI({ apiKey: key });
-  const generate = (model: string) => {
-    if (bearerMode) return generateWithBearer(key, model, request);
-    if (!ai) throw new Error("Gemini SDK client could not be initialized.");
-    return ai.models.generateContent({ ...request, model }).then((response) => response.text ?? "");
+  const generate = async (model: string) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
+    try {
+      if (bearerMode) return await generateWithBearer(key, model, request, controller.signal);
+      if (!ai) throw new Error("Gemini SDK client could not be initialized.");
+      const response = await ai.models.generateContent({
+        ...request,
+        model,
+        config: {
+          ...request.config,
+          abortSignal: controller.signal,
+          httpOptions: {
+            ...request.config?.httpOptions,
+            timeout: GEMINI_REQUEST_TIMEOUT_MS,
+          },
+        },
+      });
+      return response.text ?? "";
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error(`Gemini request timed out after ${GEMINI_REQUEST_TIMEOUT_MS / 1000} seconds using ${model}.`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   };
 
   try {

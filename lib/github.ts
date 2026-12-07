@@ -2,6 +2,8 @@ import type { RepoFile } from "@/types/repo";
 
 const API_ROOT = "https://api.github.com";
 const MAX_FILE_BYTES = 90_000;
+const MAX_FILE_CHARS = 4_000;
+const MAX_INGESTED_FILES = 15;
 
 type GitHubRepository = {
   name: string;
@@ -16,18 +18,22 @@ type GitHubRepository = {
 
 type GitHubTreeEntry = { path: string; type: string; size?: number };
 
-function headers(accept = "application/vnd.github+json"): HeadersInit {
+function headers(accept = "application/vnd.github+json", token?: string): HeadersInit {
   return {
     Accept: accept,
     "X-GitHub-Api-Version": "2022-11-28",
-    ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }
 
 async function githubFetch(url: string, accept?: string) {
+  const token = process.env.GITHUB_TOKEN?.trim();
   let response: Response;
   try {
-    response = await fetch(url, { headers: headers(accept), next: { revalidate: 60 } });
+    response = await fetch(url, { headers: headers(accept, token), next: { revalidate: 60 } });
+    if (response.status === 401 && token) {
+      response = await fetch(url, { headers: headers(accept), next: { revalidate: 60 } });
+    }
   } catch {
     throw new Error("GitHub could not be reached. Check your network connection and try again.");
   }
@@ -75,23 +81,27 @@ export async function fetchRepository(owner: string, name: string) {
 function relevance(path: string) {
   const lower = path.toLowerCase();
   const base = lower.split("/").pop() ?? lower;
-  if (/^(package\.json|pyproject\.toml|requirements\.txt|cargo\.toml|go\.mod|pom\.xml|build\.gradle|composer\.json|readme\.md)$/.test(base)) return 0;
-  if (/^(next\.config|vite\.config|webpack\.config|tsconfig|eslint\.config|dockerfile|makefile)/.test(base)) return 1;
-  if (/(^|\/)(src|app|pages|lib|server|api|packages|cmd)\//.test(lower)) return 2;
-  if (/\.(tsx?|jsx?|mjs|cjs|py|go|rs|java|kt|php|rb|vue|svelte)$/.test(lower)) return 3;
-  return 5;
+  if (/^(package\.json|pyproject\.toml|requirements\.txt|cargo\.toml|go\.mod|pom\.xml|build\.gradle|composer\.json|gemfile|readme\.md)$/.test(base)) return 0;
+  if (/^(index|main|app|server|cli)\.(tsx?|jsx?|mjs|cjs|py|go|rs|java|kt|php|rb)$/.test(base)) return 1;
+  if (/^(next\.config|vite\.config|webpack\.config|tsconfig|eslint\.config|dockerfile|makefile)/.test(base)) return 2;
+  if (/(^|\/)(src|app|pages|lib|server|api|packages|cmd)\//.test(lower)) return 3;
+  if (/\.(tsx?|jsx?|mjs|cjs|py|go|rs|java|kt|php|rb|vue|svelte)$/.test(lower)) return 4;
+  if (base === "readme.md") return 5;
+  return 6;
 }
 
 async function fetchRelevantFiles(owner: string, name: string, branch: string, entries: GitHubTreeEntry[]) {
   const candidates = entries
     .filter((entry) => /\.(tsx?|jsx?|mjs|cjs|py|go|rs|java|kt|php|rb|vue|svelte|json|toml|ya?ml|md|txt)$/i.test(entry.path))
+    .filter((entry) => !/(^|\/)(node_modules|vendor|dist|build|out|coverage|\.next|\.git|assets?|static)(\/|$)/i.test(entry.path))
+    .filter((entry) => !/(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|pipfile\.lock|uv\.lock|go\.sum|composer\.lock|gemfile\.lock)$/i.test(entry.path))
     .sort((a, b) => relevance(a.path) - relevance(b.path) || a.path.localeCompare(b.path))
-    .slice(0, 25);
+    .slice(0, MAX_INGESTED_FILES);
 
   const results = await Promise.all(candidates.map(async (entry): Promise<{ file: RepoFile | null; warning?: string }> => {
     try {
       const response = await githubFetch(`${API_ROOT}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${entry.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(branch)}`, "application/vnd.github.raw+json");
-      const content = (await response.text()).slice(0, MAX_FILE_BYTES);
+      const content = (await response.text()).slice(0, MAX_FILE_CHARS);
       if (content.includes("\u0000")) return { file: null, warning: `Skipped binary file ${entry.path}.` };
       return { file: { path: entry.path, content, imports: [] } };
     } catch (error) {
