@@ -32,11 +32,23 @@ const ArchitectureGraph = dynamic(() => import("@/components/ArchitectureGraph")
   loading: () => <div className="graph-loading">Preparing interactive dependency graph…</div>,
 });
 
-const samples = [
-  { label: "sindresorhus/is", url: "https://github.com/sindresorhus/is", reason: "Lightweight utility" },
-  { label: "shadcn-ui/ui", url: "https://github.com/shadcn-ui/ui", reason: "Component architecture" },
-  { label: "expressjs/express", url: "https://github.com/expressjs/express", reason: "Backend routing" },
-];
+const sampleRepositories = {
+  utility: "https://github.com/sindresorhus/is",
+  ui: "https://github.com/shadcn-ui/ui",
+  backend: "https://github.com/expressjs/express",
+};
+
+const sampleDiff = `diff --git a/src/lib/format-date.ts b/src/lib/format-date.ts
+index 9d01a42..b7f4e3a 100644
+--- a/src/lib/format-date.ts
++++ b/src/lib/format-date.ts
+@@ -1,3 +1,5 @@
+ export function formatDate(date: Date): string {
+-  return date.toLocaleDateString();
++  return new Intl.DateTimeFormat("en-US", {
++    dateStyle: "medium",
++  }).format(date);
+ }`;
 
 const starterQuestions = [
   "Where does this app start?",
@@ -98,7 +110,7 @@ export default function RepoLensDashboard() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("architecture");
   const [inspectedPath, setInspectedPath] = useState<string | null>(null);
 
-  async function analyze(event?: FormEvent, value = repoUrl) {
+  async function analyze(event?: FormEvent, value = repoUrl, destination: WorkspaceTab = "architecture", initialQuestion?: string) {
     event?.preventDefault();
     setUrlTouched(true);
     if (!isGitHubRepositoryUrl(value)) {
@@ -110,11 +122,12 @@ export default function RepoLensDashboard() {
     setAnalyzeError("");
     setChatResult(null);
     setAnalysis(null);
+    setActiveTab(destination);
+    if (initialQuestion) setQuestion(initialQuestion);
     try {
       const result = await postJson<RepositoryAnalysis>("/api/analyze", { url: value.trim() });
       setAnalysis(result);
       setRepoUrl(value.trim());
-      setActiveTab("architecture");
       setInspectedPath(null);
       document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
@@ -168,6 +181,20 @@ export default function RepoLensDashboard() {
     }
   }
 
+  function runRepositoryPreset(url: string, destination: WorkspaceTab = "architecture", initialQuestion?: string) {
+    setRepoUrl(url);
+    setAnalyzeError("");
+    void analyze(undefined, url, destination, initialQuestion);
+  }
+
+  function openAuditPreset() {
+    setAuditInput(sampleDiff);
+    setAuditResult(null);
+    setAuditError("");
+    setActiveTab("auditor");
+    document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   const edgeCount = analysis?.edges.length ?? 0;
   const fileCount = analysis?.files.length ?? 0;
   const smellCount = analysis?.architecture.codeSmells.length ?? 0;
@@ -217,56 +244,74 @@ export default function RepoLensDashboard() {
         <button className="mobile-menu icon-button" aria-label={mobileOpen ? "Close menu" : "Open menu"} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X size={20} /> : <Menu size={20} />}</button>
       </header>
 
-      <section className="hero wrap" id="analyzer">
+      <section className="hero editorial-hero wrap" id="analyzer">
         <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-line" /> ORBITAL TELEMETRY / REPOSITORY INTELLIGENCE</div>
-          <h1>Decode any GitHub<br /><span>repository in seconds.</span></h1>
-          <p>Map how files connect, ask questions grounded in source, and review change risk — all in one workspace.</p>
+          <div className="eyebrow"><span className="eyebrow-line" /> REPOSITORY INTELLIGENCE</div>
+          <h1>Understand any GitHub repo before you write a line of code.</h1>
+          <p>Paste a public repository to map its files, ask questions with exact citations, and review pull request risk — no setup required.</p>
           <div className="model-badges" aria-label="Gemini model routing">
             <span className="model-badge-primary">PRIMARY <b>gemini-3.8-flash</b></span>
             <span className="model-badge-fallback">FALLBACK <b>gemini-3.5-flash-lite</b></span>
           </div>
-          <a className="hero-link" href="#workspace">Explore the command workspace <ArrowDown size={15} /></a>
-        </div>
-        <div className="hero-visual" aria-label="Repository analysis pipeline preview">
-          <div className="visual-top"><span>ANALYSIS PIPELINE</span><span>4 STAGES</span></div>
-          <div className="visual-flow">
-            <div className="visual-file visual-file-active"><Code2 size={15} /><span>Repository URL</span><i /></div>
-            <div className="flow-link"><span /></div>
-            <div className="visual-branch">
-              <div className="visual-file"><Braces size={15} /><span>Source files</span></div>
-              <div className="visual-file"><Network size={15} /><span>Dependency map</span></div>
-            </div>
+          <div className="hero-input-zone">
+            <form className={`analyzer-form ${validationMessage ? "input-invalid" : ""}`} onSubmit={(event) => analyze(event)}>
+              <div className="input-icon"><GitBranch size={17} /></div>
+              <input
+                aria-label="Public GitHub repository URL"
+                aria-invalid={Boolean(validationMessage)}
+                type="url"
+                value={repoUrl}
+                onBlur={() => setUrlTouched(true)}
+                onChange={(event) => { setRepoUrl(event.target.value); setUrlTouched(true); setAnalyzeError(""); }}
+                placeholder="https://github.com/owner/repository"
+              />
+              <button className="paste-button" type="button" onClick={pasteRepositoryUrl} aria-label="Paste from clipboard"><Clipboard size={15} /><span>Paste</span></button>
+              <button className="button button-primary analyze-button" type="submit" disabled={analyzing}>{analyzing ? <><span className="spinner" /> Scanning</> : <>Analyze Repo <ArrowRight size={16} /></>}</button>
+            </form>
+            {validationMessage && !analyzing && <div className="input-feedback" role="status">{validationMessage}</div>}
+            {analyzeError && <div className="error-banner" role="alert"><CircleAlert size={16} />{analyzeError}</div>}
+            {analyzing && <div className="pipeline-wrap" aria-live="polite">
+              <div className="pipeline-heading"><span className="live-dot" /> SCAN REQUEST ACTIVE <small>Server reports completion when the analysis response returns.</small></div>
+              <div className="pipeline-steps">{pipeline.map((stage, index) => <div className={`pipeline-step ${index === 0 ? "pipeline-active" : ""}`} key={stage}><span>{index < 9 ? `0${index + 1}` : index + 1}</span><div><i />{stage}</div></div>)}</div>
+              <p className="pipeline-note">These are the analysis stages. The current API does not expose per-stage progress events.</p>
+            </div>}
           </div>
-          <div className="visual-bottom"><span>GROUNDED IN SOURCE</span><span className="green-text">● SERVER-SIDE KEYS</span></div>
+          <div className="micro-trust" aria-label="Product assurances"><span><Check size={14} /> No login required</span><span><Check size={14} /> Works on public repos</span><span><Check size={14} /> File-cited answers</span></div>
+        </div>
+
+        <aside className="hero-preview" aria-label="Illustrative RepoLens analysis preview">
+          <div className="preview-topline"><span><i /> REPO FLOW / ILLUSTRATIVE</span><span>01 — 03</span></div>
+          <div className="preview-title"><div><span className="preview-kicker">DEPENDENCIES, MADE VISIBLE</span><h2>One repository.<br />A clearer picture.</h2></div><Network size={22} /></div>
+          <div className="preview-flow">
+            <div className="preview-file"><span className="preview-index">01</span><Code2 size={14} /><code>src/index.ts</code><span className="preview-entry">ENTRY</span></div>
+            <div className="preview-connector"><i /><ArrowDown size={13} /></div>
+            <div className="preview-file"><span className="preview-index">02</span><Braces size={14} /><code>lib/auth.ts</code></div>
+            <div className="preview-connector"><i /><ArrowDown size={13} /></div>
+            <div className="preview-file"><span className="preview-index">03</span><GitBranch size={14} /><code>api/route.ts</code></div>
+          </div>
+          <div className="preview-risk"><div className="preview-risk-icon"><Shield size={15} /></div><div><span>SAMPLE DIFF STATUS</span><strong>Risk: Low <i /> 0 Breaking Changes</strong></div><span className="preview-risk-tag">EXAMPLE</span></div>
+          <button type="button" className="button button-primary preview-demo-button" onClick={() => runRepositoryPreset(sampleRepositories.utility)} disabled={analyzing}>{analyzing ? <><span className="spinner" /> Scanning sample</> : <>Run Live Demo <ArrowRight size={15} /></>}</button>
+          <p className="preview-footnote">Starts a real analysis of <code>sindresorhus/is</code>. Preview above is illustrative.</p>
+        </aside>
+      </section>
+
+      <section className="steps-section wrap" aria-labelledby="steps-heading">
+        <div className="editorial-section-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> NO INSTALL / NO ACCOUNT</div><h2 id="steps-heading">Three steps, zero setup.</h2></div><p>From unfamiliar code to confident next steps.</p></div>
+        <div className="steps-grid">
+          <article className="step-card"><span className="step-number">01</span><div className="step-icon"><GitBranch size={18} /></div><h3>Paste a Repository</h3><p>Drop any public GitHub URL or choose a sample project below.</p></article>
+          <article className="step-card"><span className="step-number">02</span><div className="step-icon"><Network size={18} /></div><h3>Inspect the Map</h3><p>Explore file dependencies and detected entry points visually.</p></article>
+          <article className="step-card"><span className="step-number">03</span><div className="step-icon"><GitPullRequest size={18} /></div><h3>Ask &amp; Audit PRs</h3><p>Get file-cited answers and catch breaking changes before merging.</p></article>
         </div>
       </section>
 
-      <section className="analyzer-wrap wrap">
-        <form className={`analyzer-form ${validationMessage ? "input-invalid" : ""}`} onSubmit={(event) => analyze(event)}>
-          <div className="input-icon"><GitBranch size={17} /></div>
-          <input
-            aria-label="Public GitHub repository URL"
-            aria-invalid={Boolean(validationMessage)}
-            type="url"
-            value={repoUrl}
-            onBlur={() => setUrlTouched(true)}
-            onChange={(event) => { setRepoUrl(event.target.value); setUrlTouched(true); setAnalyzeError(""); }}
-            placeholder="https://github.com/owner/repository"
-          />
-          <button className="paste-button" type="button" onClick={pasteRepositoryUrl} aria-label="Paste from clipboard"><Clipboard size={15} /><span>Paste</span></button>
-          <button className="button button-primary analyze-button" type="submit" disabled={analyzing}>{analyzing ? <><span className="spinner" /> Scanning</> : <>Initialize scan <ArrowRight size={16} /></>}</button>
-        </form>
-        {validationMessage && !analyzing && <div className="input-feedback" role="status">{validationMessage}</div>}
-        {analyzeError && <div className="error-banner" role="alert"><CircleAlert size={16} />{analyzeError}</div>}
-        {analyzing && <div className="pipeline-wrap" aria-live="polite">
-          <div className="pipeline-heading"><span className="live-dot" /> SCAN REQUEST ACTIVE <small>Server reports completion when the analysis response returns.</small></div>
-          <div className="pipeline-steps">{pipeline.map((stage, index) => <div className={`pipeline-step ${index === 0 ? "pipeline-active" : ""}`} key={stage}><span>{index < 9 ? `0${index + 1}` : index + 1}</span><div><i />{stage}</div></div>)}</div>
-          <p className="pipeline-note">These are the analysis stages. The current API does not expose per-stage progress events.</p>
-        </div>}
-        <div className="sample-row">
-          <span>ONE-CLICK REPOSITORY PRESETS</span>
-          {samples.map((sample) => <button key={sample.url} type="button" className="sample-chip" onClick={() => { setRepoUrl(sample.url); analyze(undefined, sample.url); }} disabled={analyzing}><span className="sample-title">{sample.label}</span><small>{sample.reason}</small><ArrowUpRight size={13} /></button>)}
+      <section className="preset-section wrap" aria-labelledby="presets-heading">
+        <div className="editorial-section-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> PICK A STARTING POINT</div><h2 id="presets-heading">What you can inspect</h2></div><p>Each preset opens the tool you need.</p></div>
+        <div className="use-case-grid">
+          <button type="button" className="use-case-card" onClick={() => runRepositoryPreset(sampleRepositories.utility)} disabled={analyzing}><span className="use-case-icon"><Network size={17} /></span><span className="use-case-name">Map Architecture</span><span className="use-case-detail">sindresorhus/is</span><ArrowUpRight size={14} /></button>
+          <button type="button" className="use-case-card" onClick={() => runRepositoryPreset(sampleRepositories.ui)} disabled={analyzing}><span className="use-case-icon"><Braces size={17} /></span><span className="use-case-name">Trace UI Components</span><span className="use-case-detail">shadcn-ui/ui</span><ArrowUpRight size={14} /></button>
+          <button type="button" className="use-case-card" onClick={() => runRepositoryPreset(sampleRepositories.backend)} disabled={analyzing}><span className="use-case-icon"><GitBranch size={17} /></span><span className="use-case-name">Inspect Backend Routes</span><span className="use-case-detail">expressjs/express</span><ArrowUpRight size={14} /></button>
+          <button type="button" className="use-case-card use-case-audit" onClick={openAuditPreset}><span className="use-case-icon"><Shield size={17} /></span><span className="use-case-name">Audit a Pull Request</span><span className="use-case-detail">Load an editable sample diff</span><ArrowUpRight size={14} /></button>
+          <button type="button" className="use-case-card" onClick={() => runRepositoryPreset(sampleRepositories.backend, "qa", starterQuestions[0])} disabled={analyzing}><span className="use-case-icon"><Search size={17} /></span><span className="use-case-name">Ask Onboarding Questions</span><span className="use-case-detail">Scan Express, open Q&amp;A</span><ArrowUpRight size={14} /></button>
         </div>
       </section>
 
@@ -298,6 +343,20 @@ export default function RepoLensDashboard() {
           </aside>}
         </>
       )}
+
+      <section className="trust-section wrap" aria-labelledby="trust-heading">
+        <div className="trust-copy">
+          <div className="eyebrow"><span className="eyebrow-line" /> PRIVATE &amp; GROUNDED BY DEFAULT</div>
+          <h2 id="trust-heading">Your codebase stays yours.<br /><span>Every answer is grounded.</span></h2>
+          <p>RepoLens analyzes public repositories without saving indexed files to a database. Explore the real import graph, then verify explanations against the cited source.</p>
+          <small>AI summaries and questions send the relevant repository context to Google Gemini to provide the requested analysis.</small>
+        </div>
+        <div className="verification-list">
+          <article className="verification-card"><span className="verification-icon"><Shield size={16} /></span><div><h3>In-Memory Processing</h3><p>Repository files are handled for your analysis and are not persisted by RepoLens.</p></div><Check size={15} className="verification-check" /></article>
+          <article className="verification-card"><span className="verification-icon"><FileCode2 size={16} /></span><div><h3>Exact File Citations</h3><p>Q&amp;A citations point to indexed repository paths so you can verify the source.</p></div><Check size={15} className="verification-check" /></article>
+          <article className="verification-card"><span className="verification-icon"><Network size={16} /></span><div><h3>Deterministic Graph First</h3><p>Dependency edges come from parsed imports in code, not LLM-generated guesses.</p></div><Check size={15} className="verification-check" /></article>
+        </div>
+      </section>
 
       <section className="workspace-section wrap" id="workspace">
         <div className="workspace-title">
@@ -339,6 +398,7 @@ export default function RepoLensDashboard() {
           <article className="tool-panel audit-panel" id="auditor">
             <div className="panel-heading"><div className="panel-icon green"><Shield size={17} /></div><div><div className="section-label">CHANGE REVIEW</div><h3>PR &amp; diff risk auditor</h3></div><span className="panel-step">03 / 03</span></div>
             <p className="panel-description">Paste a public GitHub pull request URL or raw git diff to review breaking changes, security risks, and suggested fixes.</p>
+            {auditInput === sampleDiff && <div className="demo-diff-note" role="status"><Sparkles size={13} /> Illustrative sample diff loaded — edit or replace it before review.</div>}
             <form onSubmit={audit} className="audit-form">
               <textarea aria-label="Pull request URL or git diff" value={auditInput} onChange={(event) => setAuditInput(event.target.value)} placeholder={"https://github.com/owner/repository/pull/42\n\nor paste a git diff"} rows={6} required disabled={auditBusy} />
               <div className="audit-actions"><span><GitPullRequest size={13} /> GitHub PR URL or raw diff</span><button className="button button-primary" disabled={auditBusy || !auditInput.trim()}>{auditBusy ? <><span className="spinner" /> Reviewing diff</> : <>Review changes <ArrowRight size={15} /></>}</button></div>
@@ -350,10 +410,13 @@ export default function RepoLensDashboard() {
         </div>
       </section>
 
-      <footer className="footer wrap">
-        <Link className="brand footer-brand" href="/"><span className="brand-mark"><Network size={16} /></span><span>REPOLENS<span className="brand-ai"> / AI</span></span></Link>
-        <span className="footer-note">Source-aware repository analysis. Nothing indexed is stored on the server.</span>
-        <div className="footer-links"><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/docs">Documentation</Link><span>© {new Date().getFullYear()} RepoLens</span></div>
+      <footer className="editorial-footer wrap">
+        <div className="footer-main">
+          <div className="footer-brand-lockup"><Link className="brand footer-brand" href="/"><span className="brand-mark"><Network size={16} /></span><span>REPOLENS<span className="brand-ai"> / AI</span></span></Link><span className="footer-position">REPOSITORY INTELLIGENCE / PUBLIC GITHUB</span></div>
+          <nav className="footer-links" aria-label="Footer navigation"><Link href="/docs">Docs</Link><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><a href="https://github.com/raunaxdev/repolens-ai" target="_blank" rel="noreferrer">GitHub Repository <ArrowUpRight size={13} /></a></nav>
+        </div>
+        <div className="footer-meta"><p>Source-aware analysis. Repository content is not persisted by RepoLens.</p><span>© {new Date().getFullYear()} RepoLens AI</span></div>
+        <div className="footer-watermark" aria-hidden="true">RepoLens AI</div>
       </footer>
     </main>
   );
