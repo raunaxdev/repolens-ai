@@ -190,10 +190,10 @@ async function runFullAnalysis(
       suggestedQuestions = d.suggestedQuestions.slice(0, 8);
     }
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : "provider unavailable";
+    const cleanReason = rawMsg.includes("{") ? "API auth or quota issue" : rawMsg.slice(0, 120);
     warnings.push(
-      `Gemini narrative temporarily unavailable (${
-        error instanceof Error ? error.message : "provider error"
-      }); deterministic static analysis, dependency graph, and GitHub telemetry remain available.`,
+      `Gemini narrative temporarily unavailable (${cleanReason}); deterministic static analysis, dependency graph, and GitHub telemetry remain available.`,
     );
     failedOperations.push("Gemini architecture summary unavailable");
   }
@@ -266,7 +266,7 @@ export async function POST(request: Request) {
   const target = parseGitHubRepoUrl(parsed.data.url);
   if (!target) {
     return NextResponse.json(
-      { error: "Use a public GitHub repository URL like https://github.com/owner/repository." },
+      { error: "Use a public GitHub repository URL like [https://github.com/owner/repository](https://github.com/owner/repository)." },
       { status: 400 },
     );
   }

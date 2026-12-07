@@ -44,19 +44,18 @@ function getConfig() {
   if (!apiKey) {
     throw new Error("Gemini is not configured. Add GEMINI_API_KEY to the server environment and restart the app.");
   }
-  const primaryModel = process.env.GEMINI_PRIMARY_MODEL?.trim() || "gemini-4-hydrogen";
-  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-3.8-flash";
-  const secondaryFallback = process.env.GEMINI_SECONDARY_FALLBACK_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const primaryModel = process.env.GEMINI_PRIMARY_MODEL?.trim() || "gemini-3.8-flash";
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-3.5-flash-lite";
   const temperature = Number(process.env.GEMINI_TEMPERATURE ?? "0.2");
-  const timeoutMs = Number(process.env.GEMINI_TIMEOUT_MS ?? "30000");
+  const timeoutMs = Number(process.env.GEMINI_TIMEOUT_MS ?? "12000");
   const maxOutputTokens = Number(process.env.GEMINI_MAX_OUTPUT_TOKENS ?? "4096");
 
-  const models = [...new Set([primaryModel, fallbackModel, secondaryFallback].filter(Boolean))];
+  const models = [...new Set([primaryModel, fallbackModel].filter(Boolean))];
   return {
     apiKey,
     models,
     temperature: Number.isFinite(temperature) ? Math.min(1, Math.max(0, temperature)) : 0.2,
-    timeoutMs: Number.isFinite(timeoutMs) ? Math.min(55_000, Math.max(5_000, timeoutMs)) : 30_000,
+    timeoutMs: Number.isFinite(timeoutMs) ? Math.min(20_000, Math.max(4_000, timeoutMs)) : 12_000,
     maxOutputTokens: Number.isFinite(maxOutputTokens) ? Math.min(16_384, Math.max(512, maxOutputTokens)) : 4096,
   };
 }
@@ -67,7 +66,6 @@ function isRetryableError(error: unknown): boolean {
     message.includes("429") ||
     message.includes("503") ||
     message.includes("rate") ||
-    message.includes("timeout") ||
     message.includes("temporarily") ||
     message.includes("econnreset")
   );
@@ -90,34 +88,33 @@ async function generateStructured<T>(params: {
   jsonSchema: Record<string, unknown>;
   zodSchema: z.ZodType<T>;
   maxOutputTokens?: number;
+  timeoutOverrideMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const cfg = getConfig();
-  const client = new GoogleGenAI({ apiKey: cfg.apiKey });
+  const timeoutMs = params.timeoutOverrideMs ?? cfg.timeoutMs;
+  const client = new GoogleGenAI({
+    apiKey: cfg.apiKey,
+    httpOptions: { timeout: timeoutMs },
+  });
 
   let lastError: unknown;
   for (const model of cfg.models) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const interaction = await client.interactions.create(
-          {
-            model,
-            input: redactSecrets(params.prompt),
-            system_instruction: SYSTEM_PROMPT,
-            store: false,
-            generation_config: {
-              temperature: cfg.temperature,
-              max_output_tokens: params.maxOutputTokens ?? cfg.maxOutputTokens,
-            },
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: params.jsonSchema,
-            },
+        const response = await client.models.generateContent({
+          model,
+          contents: redactSecrets(params.prompt),
+          config: {
+            systemInstruction: SYSTEM_PROMPT,
+            temperature: cfg.temperature,
+            maxOutputTokens: params.maxOutputTokens ?? cfg.maxOutputTokens,
+            responseMimeType: "application/json",
+            responseJsonSchema: params.jsonSchema,
+            abortSignal: AbortSignal.timeout(timeoutMs),
           },
-          { timeout_ms: cfg.timeoutMs },
-        );
+        });
 
-        const rawText = interaction.output_text ?? "";
+        const rawText = response.text ?? "";
         if (!rawText.trim()) {
           throw new Error(`Empty response returned by ${model}.`);
         }
@@ -131,8 +128,7 @@ async function generateStructured<T>(params: {
       } catch (error) {
         lastError = error;
         if (attempt === 0 && isRetryableError(error)) {
-          const jitter = Math.floor(Math.random() * 250);
-          await sleep(450 * Math.pow(2, attempt) + jitter);
+          await sleep(350);
           continue;
         }
         break;
@@ -141,8 +137,8 @@ async function generateStructured<T>(params: {
   }
 
   throw new Error(
-    `Gemini structured generation failed across configured models (${cfg.models.join(", ")}): ${
-      lastError instanceof Error ? lastError.message : "unknown error"
+    `Gemini structured generation failed (${cfg.models.join(", ")}): ${
+      lastError instanceof Error ? lastError.message : "provider timeout or error"
     }`,
   );
 }
@@ -156,11 +152,11 @@ export async function generateArchitectureAndSummary(input: {
   cycles: string[][];
 }) {
   const fileContext = input.files
-    .slice(0, 26)
+    .slice(0, 14)
     .map((f) =>
       wrapUntrustedRepoContent(
         `${f.path} [layer:${f.layer}]`,
-        f.content.slice(0, 2200),
+        f.content.slice(0, 1400),
       ),
     )
     .join("\n\n");
@@ -252,7 +248,7 @@ Return a factual, source-grounded architecture breakdown and 6 repository-specif
     prompt,
     jsonSchema: schema,
     zodSchema: architectureOutputSchema,
-    maxOutputTokens: 4500,
+    maxOutputTokens: 3500,
   });
 }
 
@@ -405,13 +401,13 @@ Inspect for: logic errors, regressions, breaking API changes, security vulnerabi
 Mark AI findings with verificationStatus "AI Suspected" or "Needs Verification". Do not invent issues without evidence in the diff.
 ${input.repoContext ? `\nRepository Dependency Context:\n${wrapUntrustedRepoContent("repo-context", input.repoContext)}\n` : ""}
 Diff to review:
-${wrapUntrustedRepoContent("git-diff", input.diff.slice(0, 75_000))}`;
+${wrapUntrustedRepoContent("git-diff", input.diff.slice(0, 50_000))}`;
 
   return generateStructured({
     prompt,
     jsonSchema: schema,
     zodSchema: auditOutputSchema,
-    maxOutputTokens: 5000,
+    maxOutputTokens: 4500,
   });
 }
 
@@ -465,7 +461,7 @@ Outgoing resolved imports: ${input.imports.join(", ") || "None"}
 Imported by: ${input.importedBy.join(", ") || "None in indexed files"}
 ${input.selectedSnippet ? `\nHighlighted snippet:\n${wrapUntrustedRepoContent("snippet", input.selectedSnippet)}\n` : ""}
 File source:
-${wrapUntrustedRepoContent(input.filePath, input.content.slice(0, 18_000))}`;
+${wrapUntrustedRepoContent(input.filePath, input.content.slice(0, 16_000))}`;
 
   return generateStructured({ prompt, jsonSchema: schema, zodSchema: fileExplanationSchema });
 }
@@ -520,11 +516,11 @@ export async function detectBugsWithGemini(input: {
   };
 
   const numberedContext = input.files
-    .slice(0, 14)
+    .slice(0, 12)
     .map((f) => {
       const numbered = f.content
         .split("\n")
-        .slice(0, 260)
+        .slice(0, 220)
         .map((line, i) => `${i + 1}: ${line}`)
         .join("\n");
       return wrapUntrustedRepoContent(f.path, numbered);
@@ -536,7 +532,7 @@ CRITICAL: Only report findings directly visible in the numbered lines below. Set
 
 ${numberedContext}`;
 
-  return generateStructured({ prompt, jsonSchema: schema, zodSchema: bugReportOutputSchema, maxOutputTokens: 5000 });
+  return generateStructured({ prompt, jsonSchema: schema, zodSchema: bugReportOutputSchema, maxOutputTokens: 4500 });
 }
 
 export async function investigateIssueWithGemini(input: {
@@ -583,7 +579,7 @@ export async function investigateIssueWithGemini(input: {
 
   const filesText = input.candidateFiles
     .slice(0, 8)
-    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 3500)))
+    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 3200)))
     .join("\n\n");
 
   const prompt = `Investigate GitHub Issue #${input.issue.number} in ${input.repoName} against the retrieved source files.
@@ -729,8 +725,8 @@ export async function generateOnboardingWithGemini(input: {
   };
 
   const context = input.files
-    .slice(0, 18)
-    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 2600)))
+    .slice(0, 15)
+    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 2200)))
     .join("\n\n");
 
   const prompt = `Create a practical developer onboarding guide for ${input.repoName} tailored to a ${input.experienceLevel} engineer.
@@ -741,7 +737,7 @@ ${input.openIssues.slice(0, 12).map((i) => `#${i.number}: ${i.title} [${i.labels
 Repository files:
 ${context}`;
 
-  return generateStructured({ prompt, jsonSchema: schema, zodSchema: onboardingOutputSchema, maxOutputTokens: 5000 });
+  return generateStructured({ prompt, jsonSchema: schema, zodSchema: onboardingOutputSchema, maxOutputTokens: 4500 });
 }
 
 export async function generateDocumentationWithGemini(input: {
@@ -762,8 +758,8 @@ export async function generateDocumentationWithGemini(input: {
   };
 
   const context = input.files
-    .slice(0, 16)
-    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 2800)))
+    .slice(0, 14)
+    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 2400)))
     .join("\n\n");
 
   const prompt = `Generate crisp, engineering-grade "${input.docType}" Markdown documentation for ${input.repoName}${
@@ -772,7 +768,7 @@ export async function generateDocumentationWithGemini(input: {
 
 ${context}`;
 
-  return generateStructured({ prompt, jsonSchema: schema, zodSchema: documentationOutputSchema, maxOutputTokens: 5000 });
+  return generateStructured({ prompt, jsonSchema: schema, zodSchema: documentationOutputSchema, maxOutputTokens: 4500 });
 }
 
 export async function analyzeContributorsWithGemini(input: {
@@ -834,7 +830,7 @@ export async function explainEndpointWithGemini(input: {
 
   const context = input.files
     .slice(0, 6)
-    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 4500)))
+    .map((f) => wrapUntrustedRepoContent(f.path, f.content.slice(0, 4000)))
     .join("\n\n");
 
   const prompt = `Explain API endpoint ${input.endpoint.method} ${input.endpoint.path} (${input.endpoint.framework}) in ${input.repoName}, handled by ${input.endpoint.handlerFile}.

@@ -11,11 +11,11 @@ import type {
   TreeEntry,
 } from "@/types/repo";
 
-const API_ROOT = "https://api.github.com";
-const MAX_FILE_BYTES = 120_000;
-const MAX_FILE_CHARS = 18_000;
-const MAX_INGESTED_FILES = 60;
-const FETCH_CONCURRENCY = 8;
+const API_ROOT = "[https://api.github.com](https://api.github.com)";
+const MAX_FILE_BYTES = 90_000;
+const MAX_FILE_CHARS = 8_000;
+const MAX_INGESTED_FILES = 24;
+const FETCH_CONCURRENCY = 10;
 
 type GitHubRepoResponse = {
   name: string;
@@ -56,17 +56,21 @@ export async function githubFetch(
     ...(withToken && token ? { Authorization: `Bearer ${token}` } : {}),
   });
 
+  const reqSignal = options?.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(6_000)])
+    : AbortSignal.timeout(6_000);
+
   let response: Response;
   try {
     response = await fetch(url, {
       headers: buildHeaders(true),
-      signal: options?.signal,
+      signal: reqSignal,
       next: { revalidate: 60 },
     });
     if (response.status === 401 && token) {
       response = await fetch(url, {
         headers: buildHeaders(false),
-        signal: options?.signal,
+        signal: reqSignal,
         next: { revalidate: 60 },
       });
     }
@@ -138,7 +142,6 @@ function isSupportedTreeFile(path: string): boolean {
   const lower = path.toLowerCase();
   const base = lower.split("/").pop() ?? lower;
 
-  // Exclude secret files, dependencies, build artifacts, lockfiles, and binaries
   if (/(^|\/)\.env(\.|$)/i.test(lower) && !/\.env\.example$/i.test(lower)) return false;
   if (/(^|\/)(node_modules|vendor|dist|build|out|target|\.next|\.git|\.venv|venv|__pycache__|\.pytest_cache|assets?|static|public\/images)(\/|$)/i.test(lower)) {
     return false;
@@ -265,7 +268,7 @@ export async function fetchRepositoryBundle(
 
   onProgress?.({ stage: "branch", label: `Resolving branch "${selectedBranch}" and commit SHA` });
   const headCommitsRes = await githubFetch(
-    `${baseRepoUrl}/commits?sha=${encodeURIComponent(selectedBranch)}&per_page=50`,
+    `${baseRepoUrl}/commits?sha=${encodeURIComponent(selectedBranch)}&per_page=35`,
     "application/vnd.github+json",
     { signal },
   );
@@ -371,7 +374,7 @@ export async function fetchRepositoryBundle(
       const truncated = rawText.length > MAX_FILE_CHARS;
       const content = redactSecrets(rawText.slice(0, MAX_FILE_CHARS));
       indexedSoFar++;
-      if (indexedSoFar % 8 === 0 || indexedSoFar === candidates.length) {
+      if (indexedSoFar % 6 === 0 || indexedSoFar === candidates.length) {
         onProgress?.({
           stage: "indexing",
           label: `Indexed ${indexedSoFar}/${candidates.length} files`,
@@ -398,7 +401,6 @@ export async function fetchRepositoryBundle(
 
   const rawFiles = fetchedFiles.filter((f): f is NonNullable<typeof f> => f !== null);
 
-  // Fetch README if not already in rawFiles
   const readmeEntry = blobEntries.find((e) => /^readme(\.md|\.txt)?$/i.test(e.path));
   let readmeContent: string | null = rawFiles.find((f) => /^readme(\.md|\.txt)?$/i.test(f.path))?.content ?? null;
   if (!readmeContent && readmeEntry) {
@@ -408,7 +410,7 @@ export async function fetchRepositoryBundle(
         "application/vnd.github.raw+json",
         { allowNotFound: true, signal },
       );
-      if (r.ok) readmeContent = redactSecrets((await r.text()).slice(0, 24_000));
+      if (r.ok) readmeContent = redactSecrets((await r.text()).slice(0, 18_000));
     } catch {
       // non-fatal
     }
@@ -416,10 +418,9 @@ export async function fetchRepositoryBundle(
 
   onProgress?.({ stage: "history", label: "Analyzing contributors, commits, issues & pull requests" });
 
-  // Fetch contributors, open issues (filtered from PRs), PRs, and accurate counts in parallel
   const [contributorsRes, issuesRes, pullsRes, openIssuesSearchRes, openPrsSearchRes] = await Promise.all([
     safeJsonFetch<Array<{ login: string; avatar_url: string; html_url: string; contributions: number }>>(
-      `${baseRepoUrl}/contributors?per_page=50`,
+      `${baseRepoUrl}/contributors?per_page=35`,
       [],
       signal,
     ),
@@ -438,7 +439,7 @@ export async function fetchRepositoryBundle(
         body?: string | null;
         pull_request?: unknown;
       }>
-    >(`${baseRepoUrl}/issues?state=all&per_page=50&sort=updated`, [], signal),
+    >(`${baseRepoUrl}/issues?state=all&per_page=35&sort=updated`, [], signal),
     safeJsonFetch<
       Array<{
         number: number;
@@ -455,7 +456,7 @@ export async function fetchRepositoryBundle(
         labels?: Array<{ name?: string }>;
         comments?: number;
       }>
-    >(`${baseRepoUrl}/pulls?state=all&per_page=40&sort=updated`, [], signal),
+    >(`${baseRepoUrl}/pulls?state=all&per_page=30&sort=updated`, [], signal),
     safeJsonFetch<{ total_count?: number }>(
       `${API_ROOT}/search/issues?q=${encodeURIComponent(`repo:${owner}/${repoJson.name} is:issue is:open`)}&per_page=1`,
       {},
@@ -472,7 +473,6 @@ export async function fetchRepositoryBundle(
   if (!issuesRes.ok) failedOperations.push("Issues endpoint unavailable or rate-limited");
   if (!pullsRes.ok) failedOperations.push("Pull requests endpoint unavailable or rate-limited");
 
-  // Parse CODEOWNERS if present
   const codeownersFile = rawFiles.find((f) => /^(?:\.github\/|docs\/)?CODEOWNERS$/i.test(f.path));
   const codeownersRules = codeownersFile ? parseCodeowners(codeownersFile.content) : [];
 
@@ -494,11 +494,10 @@ export async function fetchRepositoryBundle(
     };
   });
 
-  // Sample up to 8 recent commit details for file modification frequency when quota allows
   const frequentlyModifiedMap = new Map<string, number>();
   const commitQuotaOk = (contributorsRes.remaining ?? 20) > 15;
-  const commitSampleLimit = commitQuotaOk ? Math.min(8, commits.length) : Math.min(3, commits.length);
-  const sampledCommitDetails = await mapWithConcurrency(commits.slice(0, commitSampleLimit), 4, async (c) => {
+  const commitSampleLimit = commitQuotaOk ? Math.min(5, commits.length) : Math.min(2, commits.length);
+  const sampledCommitDetails = await mapWithConcurrency(commits.slice(0, commitSampleLimit), 5, async (c) => {
     const res = await safeJsonFetch<{
       stats?: { additions?: number; deletions?: number };
       files?: Array<{ filename: string; additions: number; deletions: number }>;
@@ -539,7 +538,6 @@ export async function fetchRepositoryBundle(
     .slice(0, 12)
     .map(([path, modifications]) => ({ path, modifications }));
 
-  // Separate real issues from pull requests
   const issues: IssueInfo[] = issuesRes.data
     .filter((item) => !item.pull_request)
     .map((item) => {
@@ -580,7 +578,6 @@ export async function fetchRepositoryBundle(
     comments: pr.comments ?? 0,
   }));
 
-  // Contributors directory combining GitHub /contributors with sampled commits dates & modules
   const totalContribCommits = contributorsRes.data.reduce((sum, c) => sum + c.contributions, 0);
   const contributors: ContributorInfo[] = contributorsRes.data.map((c) => {
     const authoredCommits = commits.filter((cm) => cm.authorLogin?.toLowerCase() === c.login.toLowerCase());
@@ -608,7 +605,6 @@ export async function fetchRepositoryBundle(
     };
   });
 
-  // Exact vs partial metric availability
   const exactOpenIssuesCount = openIssuesSearchRes.data.total_count;
   const exactOpenPrsCount = openPrsSearchRes.data.total_count;
 
@@ -618,7 +614,7 @@ export async function fetchRepositoryBundle(
       : {
           value: issues.filter((i) => i.state === "open").length,
           status: "partial",
-          note: "Derived from latest 50 issues sample; search count unavailable.",
+          note: "Derived from latest 35 issues sample; search count unavailable.",
         };
 
   const openPrsCount: MetricAvailability<number> =
@@ -627,7 +623,7 @@ export async function fetchRepositoryBundle(
       : {
           value: pullRequests.filter((p) => p.state === "open").length,
           status: "partial",
-          note: "Derived from latest 40 pull requests sample.",
+          note: "Derived from latest 30 pull requests sample.",
         };
 
   const branchesCount: MetricAvailability<number> = branchesRes.ok
